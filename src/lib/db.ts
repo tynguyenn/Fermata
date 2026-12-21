@@ -138,6 +138,12 @@ export interface CreationProject {
   updatedAt: Date
 }
 
+/** a creation's video or audio, kept apart so settings saves never rewrite it */
+export interface CreationMedia {
+  id: 'video' | 'audio' | 'art'
+  blob: Blob
+}
+
 // Database instance with typed tables
 const db = new Dexie('FermataDB') as Dexie & {
   songs: EntityTable<Song, 'id'>
@@ -149,6 +155,7 @@ const db = new Dexie('FermataDB') as Dexie & {
   annotations: EntityTable<Annotation, 'id'>
   textNotes: EntityTable<TextNote, 'id'>
   creations: EntityTable<CreationProject, 'id'>
+  creationMedia: EntityTable<CreationMedia, 'id'>
 }
 
 db.version(4).stores({
@@ -165,6 +172,12 @@ db.version(4).stores({
 // v5 only adds the creations table — Dexie carries the v4 stores forward.
 db.version(5).stores({
   creations: 'id, title, updatedAt',
+})
+
+// v6 moves creation video/audio into their own table: written once per file,
+// not on every settings save
+db.version(6).stores({
+  creationMedia: 'id',
 })
 
 export { db }

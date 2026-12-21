@@ -28,6 +28,8 @@ export interface MidiData {
   duration: number // seconds, end of last note
   ppq: number // ticks per quarter note (0 for SMPTE timing)
   tracks: MidiTrackInfo[] // only tracks that contain notes
+  /** false when the file never sets a tempo, so the 120 BPM default was assumed */
+  hasTempo: boolean
 }
 
 class Reader {
@@ -308,6 +310,7 @@ export function parseMidi(buffer: ArrayBuffer): MidiData {
     duration,
     ppq: smpteSecPerTick !== null ? 0 : ppq,
     tracks: [...byTrack.values()].sort((a, b) => a.index - b.index),
+    hasTempo: tempos.length > 0 || smpteSecPerTick !== null,
   }
 }
 
