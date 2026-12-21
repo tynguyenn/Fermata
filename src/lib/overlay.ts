@@ -60,6 +60,10 @@ export interface OverlaySettings {
   // ---- sync ----
   midiOffset: number // seconds: midiTime = videoTime + midiOffset
   audioOffset: number // seconds: audioTime = videoTime + audioOffset
+  /** MIDI and recorded audio come from the same take: nudging one nudges the other */
+  linkOffsets: boolean
+  /** the song's real tempo, for MIDI files that leave it out (Ableton clip exports); 0 = trust the file */
+  midiBpm: number
   useRecordedAudio: boolean
   videoVolume: number
   audioVolume: number
@@ -74,7 +78,41 @@ export interface OverlaySettings {
   lookAhead: number // seconds of music visible in the roll
   direction: 'down' | 'up'
   opacity: number // 0-1, whole overlay
-  bgOpacity: number // 0-1, dark backdrop behind the roll
+  bgOpacity: number // 0-2, dark backdrop behind the roll; past 1 it stays solid further out
+  dimVideo: number // 0-1, darkens and desaturates the footage itself
+  blackoutAbove: number // 0-1, paints over everything beyond the back edge of the keys
+  /** room left behind the keys before the cutoff, in key-lengths — keeps fingertips in view */
+  keysGap: number
+  /** darken just the strip between the back of the keys and the cutoff, 0-1 */
+  gapDim: number
+  /** mirror that strip too (true), or start the mirrored keys right at the cutoff (false) */
+  reflectGap: boolean
+  /** mirrored hands & keys above the cutoff, like a glossy fallboard: strength 0-1 */
+  reflection: number
+  /** how far the reflection reaches before fading out, in key-lengths */
+  reflectionLength: number
+  videoShift: number // 0-1, slides the video down the stage (share of its height) to show more roll
+  /** mirror the footage; corners, anchors and the track all live in the flipped picture */
+  flipX: boolean
+  flipY: boolean
+  /** level a crooked shot, degrees; the picture zooms just enough to hide the corners */
+  videoRotate: number
+  /** your own picture shown over the scene; position is % of the frame, size a share of its width */
+  artX: number
+  artY: number
+  artSize: number
+  artOpacity: number
+  /** how much of the picture's height fades out at the bottom, 0-1 */
+  artFade: number
+  /** swell slightly each time a note lands */
+  artPulse: boolean
+  /** how far the picture swells on a hit, as a share of its size */
+  artPulseAmount: number
+  /** only hits at least this loud (0-1) make it swell; quiet single notes are ignored */
+  artPulseThreshold: number
+  /** GarageBand-style glow where a note meets its key, with a burst as it strikes */
+  strikeFlare: boolean
+  flareSize: number
   showKeyboard: boolean
   keyboardHeight: number // fraction of overlay height
   showHitLine: boolean
@@ -83,6 +121,7 @@ export interface OverlaySettings {
   highNote: number
   noteRadius: number // px
   noteGap: number // px shaved off each side of a note
+  noteWidth: number // 0-1, note width as a share of its key
   glow: boolean
 
   // ---- colors ----
@@ -153,6 +192,8 @@ export const DEFAULT_SETTINGS: OverlaySettings = {
 
   midiOffset: 0,
   audioOffset: 0,
+  linkOffsets: true,
+  midiBpm: 0,
   useRecordedAudio: true,
   videoVolume: 1,
   audioVolume: 1,
@@ -166,6 +207,27 @@ export const DEFAULT_SETTINGS: OverlaySettings = {
   direction: 'down',
   opacity: 0.9,
   bgOpacity: 0.25,
+  dimVideo: 0,
+  blackoutAbove: 0,
+  keysGap: 0,
+  gapDim: 0,
+  reflectGap: false,
+  reflection: 0,
+  reflectionLength: 1.2,
+  videoShift: 0,
+  flipX: false,
+  flipY: false,
+  videoRotate: 0,
+  artX: 50,
+  artY: 25,
+  artSize: 0.18,
+  artOpacity: 0.9,
+  artFade: 0,
+  artPulse: true,
+  artPulseAmount: 0.02,
+  artPulseThreshold: 0.6,
+  strikeFlare: true,
+  flareSize: 1,
   showKeyboard: true,
   keyboardHeight: 0.16,
   showHitLine: true,
@@ -174,6 +236,7 @@ export const DEFAULT_SETTINGS: OverlaySettings = {
   highNote: 96,
   noteRadius: 4,
   noteGap: 1,
+  noteWidth: 1,
   glow: true,
 
   colorMode: 'pitch',
@@ -208,13 +271,38 @@ export function withAlpha(hex: string, alpha: number): string {
   return `rgba(${(int >> 16) & 255}, ${(int >> 8) & 255}, ${int & 255}, ${alpha})`
 }
 
+/** How much a picture rotated by `deg` must grow to still cover its own w × h box. */
+export function videoCoverScale(deg: number, w: number, h: number) {
+  const t = (Math.abs(deg) * Math.PI) / 180
+  if (!t || !w || !h) return 1
+  return Math.max((w * Math.cos(t) + h * Math.sin(t)) / w, (w * Math.sin(t) + h * Math.cos(t)) / h)
+}
+
+/**
+ * Sets ctx up so that drawImage(video, 0, 0, f.w, f.h) draws the footage the way the
+ * player shows it inside frame f: flipped, levelled and zoomed to cover. Matches the
+ * CSS transform on the <video> element.
+ */
+export function applyVideoTransform(
+  ctx: CanvasRenderingContext2D,
+  f: { x: number; y: number; w: number; h: number },
+  s: Pick<OverlaySettings, 'flipX' | 'flipY' | 'videoRotate'>
+) {
+  const k = videoCoverScale(s.videoRotate, f.w, f.h)
+  ctx.translate(f.x + f.w / 2, f.y + f.h / 2)
+  ctx.rotate((s.videoRotate * Math.PI) / 180)
+  ctx.scale(k * (s.flipX ? -1 : 1), k * (s.flipY ? -1 : 1))
+  ctx.translate(-f.w / 2, -f.h / 2)
+}
+
 /** Where the video image sits inside its (object-fit: contain) box. */
-export function contentRect(cw: number, ch: number, vw: number, vh: number) {
-  if (!vw || !vh) return { x: 0, y: 0, w: cw, h: ch }
+export function contentRect(cw: number, ch: number, vw: number, vh: number, shift = 0) {
+  const down = shift * ch // the video element is slid down by this much
+  if (!vw || !vh) return { x: 0, y: down, w: cw, h: ch }
   const scale = Math.min(cw / vw, ch / vh)
   const w = vw * scale
   const h = vh * scale
-  return { x: (cw - w) / 2, y: (ch - h) / 2, w, h }
+  return { x: (cw - w) / 2, y: (ch - h) / 2 + down, w, h }
 }
 
 export interface KeySpan {
