@@ -9,6 +9,7 @@
  * rather than correctness.
  */
 
+import { applyVideoTransform } from './overlay'
 import type { Point } from './homography'
 import {
   createPlaneTracker,
@@ -39,6 +40,11 @@ export interface TrackPassOptions {
   /** marked spots in keyboard space, tracked as guaranteed features */
   planePoints?: { u: number; w: number }[]
   onProgress?: (progress: TrackProgress) => void
+  /** mirror frames the way the player shows them, so corners line up with what's on screen */
+  flipX?: boolean
+  flipY?: boolean
+  /** levelling rotation in degrees, as the player shows it */
+  rotate?: number
   /** flip `cancelled` to stop the pass early and keep what was tracked so far */
   signal?: { cancelled: boolean }
 }
@@ -129,6 +135,11 @@ export async function runTrackingPass(options: TrackPassOptions): Promise<TrackP
     y: (point.y / height) * 100,
   })
 
+  applyVideoTransform(
+    ctx,
+    { x: 0, y: 0, w: width, h: height },
+    { flipX: !!options.flipX, flipY: !!options.flipY, videoRotate: options.rotate ?? 0 }
+  )
   const grab = () => {
     ctx.drawImage(video, 0, 0, width, height)
     const { data } = ctx.getImageData(0, 0, width, height)

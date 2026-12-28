@@ -9,11 +9,11 @@ import {
   type ReactNode,
 } from 'react'
 import {
-  AudioLines,
   Check,
   ChevronsLeft,
   ChevronsRight,
   Crosshair,
+  Download,
   Film,
   Activity,
   Music4,
@@ -40,6 +40,8 @@ import {
 import { PianoRollOverlay } from '../components/PianoRollOverlay'
 import { WaveformTimeline } from '../components/WaveformTimeline'
 import {
+  applyVideoTransform,
+  videoCoverScale,
   ANCHOR_DEPTH_LABELS,
   anchorKeyboardPoint,
   buildKeySpans,
@@ -71,6 +73,20 @@ function formatSize(bytes: number) {
   if (bytes > 1e9) return `${(bytes / 1e9).toFixed(2)} GB`
   if (bytes > 1e6) return `${(bytes / 1e6).toFixed(1)} MB`
   return `${Math.max(1, Math.round(bytes / 1e3))} KB`
+}
+
+/** apply one settings change; with linkOffsets on, MIDI and audio offsets move together */
+function applySetting<K extends keyof OverlaySettings>(
+  prev: OverlaySettings,
+  key: K,
+  value: OverlaySettings[K]
+): OverlaySettings {
+  const next = { ...prev, [key]: value }
+  if (prev.linkOffsets && typeof value === 'number') {
+    if (key === 'midiOffset') next.audioOffset = +(prev.audioOffset + value - prev.midiOffset).toFixed(3)
+    if (key === 'audioOffset') next.midiOffset = +(prev.midiOffset + value - prev.audioOffset).toFixed(3)
+  }
+  return next
 }
 
 /* ---------------------------------------------------------------- upload UI */
@@ -182,9 +198,146 @@ function FileSlot({
   )
 }
 
+interface PairRow {
+  label: string
+  fileName?: string
+  size?: number
+  needsReattach?: boolean
+  onClear: () => void
+}
+
+/** One box for both GarageBand exports: drop them together and they get sorted. */
+function GarageBandSlot({ rows, onFiles }: { rows: PairRow[]; onFiles: (files: File[]) => void }) {
+  const inputRef = useRef<HTMLInputElement>(null)
+  const [dragging, setDragging] = useState(false)
+
+  const handleDrop = (e: DragEvent) => {
+    e.preventDefault()
+    setDragging(false)
+    const files = Array.from(e.dataTransfer.files)
+    if (files.length) onFiles(files)
+  }
+
+  const handleChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? [])
+    if (files.length) onFiles(files)
+    e.target.value = ''
+  }
+
+  const filled = rows.every((r) => r.fileName && !r.needsReattach)
+
+  return (
+    <div
+      onDragOver={(e) => {
+        e.preventDefault()
+        setDragging(true)
+      }}
+      onDragLeave={() => setDragging(false)}
+      onDrop={handleDrop}
+      className={`relative rounded-xl border p-5 transition-colors ${
+        dragging
+          ? 'border-sky-500 bg-sky-500/10'
+          : filled
+            ? 'border-zinc-700 bg-zinc-900'
+            : 'border-dashed border-zinc-700 bg-zinc-900/50 hover:border-zinc-600'
+      }`}
+    >
+      <input
+        ref={inputRef}
+        type="file"
+        multiple
+        accept=".mid,.midi,.aif,.aiff,.aifc,audio/*,.wav,.mp3,.m4a,.flac"
+        onChange={handleChange}
+        className="hidden"
+      />
+
+      <div className="flex items-start gap-3">
+        <div
+          className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${
+            filled ? 'bg-sky-500/15 text-sky-400' : 'bg-zinc-800 text-zinc-400'
+          }`}
+        >
+          {filled ? <Check size={20} /> : <Music4 size={20} />}
+        </div>
+        <div className="min-w-0 flex-1">
+          <h3 className="font-medium text-white">GarageBand files</h3>
+          <p className="text-sm text-zinc-500">
+            Drop your Apple Loop (.aif, the MIDI) and your song export (the audio) together —
+            they get sorted automatically
+          </p>
+          <div className="mt-3 space-y-1.5">
+            {rows.map((r) => (
+              <div key={r.label} className="flex items-center gap-2 text-sm">
+                <span className="w-12 shrink-0 text-zinc-500">{r.label}</span>
+                {r.fileName ? (
+                  <>
+                    <span className="min-w-0 flex-1 truncate text-zinc-300" title={r.fileName}>
+                      {r.fileName}
+                      {r.size ? <span className="text-zinc-600"> · {formatSize(r.size)}</span> : null}
+                      {r.needsReattach && <span className="text-amber-400"> · pick again</span>}
+                    </span>
+                    <button
+                      onClick={r.onClear}
+                      className="p-1 rounded-md text-zinc-500 hover:text-white hover:bg-zinc-800"
+                      title="Remove"
+                    >
+                      <X size={14} />
+                    </button>
+                  </>
+                ) : (
+                  <span className="flex-1 text-zinc-600">—</span>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <button
+        onClick={() => inputRef.current?.click()}
+        className="mt-4 w-full flex items-center justify-center gap-2 py-2 rounded-lg bg-zinc-800 text-sm text-zinc-200 hover:bg-zinc-700 transition-colors"
+      >
+        <Upload size={15} />
+        {rows.some((r) => r.fileName) ? 'Replace files' : 'Choose files'}
+      </button>
+    </div>
+  )
+}
+
 /* -------------------------------------------------------------- control bits */
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
+/** free typing (an empty box or "8" on the way to "85" is fine); applies once it's a real tempo */
+function BpmInput({ value, onCommit }: { value: number; onCommit: (bpm: number) => void }) {
+  const [draft, setDraft] = useState(String(value))
+  const commit = (text: string) => {
+    const bpm = Number(text)
+    if (text.trim() !== '' && bpm >= 20 && bpm <= 300) onCommit(bpm)
+  }
+  return (
+    <input
+      type="text"
+      inputMode="decimal"
+      value={draft}
+      onChange={(e) => {
+        setDraft(e.target.value)
+        commit(e.target.value)
+      }}
+      onBlur={() => {
+        const bpm = Number(draft)
+        if (!(draft.trim() !== '' && bpm >= 20 && bpm <= 300)) setDraft(String(value))
+      }}
+      onKeyDown={(e) => {
+        // keep typing from triggering the player's shortcuts (space, arrows, [ ])
+        e.stopPropagation()
+        if (e.key === 'Enter') e.currentTarget.blur()
+      }}
+      className="w-20 px-2 py-1 rounded-md bg-zinc-900 border border-zinc-700 tabular-nums"
+    />
+  )
+}
+
+function Section({ title, show = true, children }: { title: string; show?: boolean; children: ReactNode }) {
+  if (!show) return null
   return (
     <div className="border-b border-zinc-800 pb-4 mb-4 last:border-0">
       <h4 className="text-xs font-semibold uppercase tracking-wider text-zinc-500 mb-3">{title}</h4>
@@ -269,6 +422,9 @@ export function Creation() {
 
   const [settings, setSettings] = useState<OverlaySettings>(DEFAULT_SETTINGS)
   const [keepMedia, setKeepMedia] = useState(false)
+  const [mediaStatus, setMediaStatus] = useState<'idle' | 'saving' | 'saved'>('idle')
+  // the blobs already sitting in creationMedia, so unchanged files are never rewritten
+  const storedMediaRef = useRef<{ video: Blob | null; audio: Blob | null }>({ video: null, audio: null })
   const [loaded, setLoaded] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -278,6 +434,10 @@ export function Creation() {
   const [rate, setRate] = useState(1)
   const [showPanel, setShowPanel] = useState(true)
   const [showUploads, setShowUploads] = useState(true)
+  const [panelTab, setPanelTab] = useState<'sync' | 'keyboard' | 'style'>('sync')
+  const [levelGrid, setLevelGrid] = useState(false)
+  const [art, setArt] = useState<HTMLImageElement | null>(null)
+  const artInputRef = useRef<HTMLInputElement>(null)
   const [hideMidi, setHideMidi] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
 
@@ -286,6 +446,24 @@ export function Creation() {
   const [stageSize, setStageSize] = useState({ w: 0, h: 0 })
   const [videoDims, setVideoDims] = useState({ w: 0, h: 0 })
   const [calibrating, setCalibrating] = useState(false)
+  const loupeRef = useRef<HTMLCanvasElement>(null)
+  /* export: progress 0-1 while running, null when idle */
+  const [exportProgress, setExportProgress] = useState<number | null>(null)
+  const exportCancelRef = useRef(false)
+  const audioGraphRef = useRef<{
+    ctx: AudioContext
+    out: MediaStreamAudioDestinationNode
+    videoGain: GainNode
+    audioGain: GainNode
+  } | null>(null)
+  const [loupeAt, setLoupeAt] = useState<{ x: number; y: number } | null>(null)
+  /** click-to-place: walk key by key, clicking its back then front left corner */
+  const [placing, setPlacing] = useState<{
+    midi: number
+    step: 'back' | 'front'
+    pending: { x: number; y: number } | null
+    placed: KeyAnchor[]
+  } | null>(null)
   const [activeCorner, setActiveCorner] = useState<number | null>(null)
 
   const [track, setTrack] = useState<TrackSample[] | null>(null)
@@ -301,9 +479,63 @@ export function Creation() {
 
   const set = useCallback(
     <K extends keyof OverlaySettings>(key: K, value: OverlaySettings[K]) =>
-      setSettings((prev) => ({ ...prev, [key]: value })),
+      setSettings((prev) => applySetting(prev, key, value)),
     []
   )
+
+  // flipping moves the real keyboard on screen, so mirror everything placed on it too
+  const flipVideo = (axis: 'x' | 'y') => {
+    const mirror = <P extends { x: number; y: number }>(p: P): P =>
+      axis === 'x' ? { ...p, x: 100 - p.x } : { ...p, y: 100 - p.y }
+    setSettings((prev) => ({
+      ...prev,
+      flipX: axis === 'x' ? !prev.flipX : prev.flipX,
+      flipY: axis === 'y' ? !prev.flipY : prev.flipY,
+      corners: prev.corners.map(mirror),
+      anchors: prev.anchors.map(mirror),
+    }))
+    setTrack((prev) => prev?.map((sample) => ({ ...sample, corners: sample.corners.map(mirror) })) ?? null)
+  }
+
+  // levelling turns the picture, so turn everything placed on it by the same amount
+  const rotateVideo = (deg: number) => {
+    const vw = videoRef.current?.videoWidth || 16
+    const vh = videoRef.current?.videoHeight || 9
+    const delta = ((deg - settings.videoRotate) * Math.PI) / 180
+    const grow = videoCoverScale(deg, vw, vh) / videoCoverScale(settings.videoRotate, vw, vh)
+    const cos = Math.cos(delta) * grow
+    const sin = Math.sin(delta) * grow
+    // rotate in pixels (a % of width isn't a % of height), about the picture's centre
+    const turn = <P extends { x: number; y: number }>(p: P): P => {
+      const x = ((p.x - 50) / 100) * vw
+      const y = ((p.y - 50) / 100) * vh
+      return { ...p, x: 50 + ((x * cos - y * sin) / vw) * 100, y: 50 + ((x * sin + y * cos) / vh) * 100 }
+    }
+    setSettings((prev) => ({ ...prev, videoRotate: deg, corners: prev.corners.map(turn), anchors: prev.anchors.map(turn) }))
+    setTrack((prev) => prev?.map((sample) => ({ ...sample, corners: sample.corners.map(turn) })) ?? null)
+  }
+
+  /* ---- your own art over the scene; small, so it's always kept ---- */
+  const showArt = (blob: Blob) => {
+    const img = new Image()
+    img.onload = () => setArt(img)
+    img.src = URL.createObjectURL(blob)
+  }
+
+  const pickArt = (file: File) => {
+    if (!file.type.startsWith('image/')) {
+      setError(`${file.name} isn't an image.`)
+      return
+    }
+    showArt(file)
+    void db.creationMedia.put({ id: 'art', blob: file })
+  }
+
+  const removeArt = () => {
+    if (art) URL.revokeObjectURL(art.src)
+    setArt(null)
+    void db.creationMedia.delete('art')
+  }
 
   /* ---- load saved project ---- */
   useEffect(() => {
@@ -311,7 +543,14 @@ export function Creation() {
     void (async () => {
       try {
         const row = await db.creations.get(PROJECT_ID)
+        const [storedVideo, storedAudio, storedArt] = await db.creationMedia.bulkGet(['video', 'audio', 'art'])
+        if (storedArt && !cancelled) showArt(storedArt.blob)
         if (row && !cancelled) {
+          // older saves kept the media on the row itself; those get moved over on the next save
+          const video = storedVideo?.blob ?? row.video
+          const audio = storedAudio?.blob ?? row.audio
+          storedMediaRef.current = { video: storedVideo?.blob ?? null, audio: storedAudio?.blob ?? null }
+          if (video || audio) setMediaStatus('saved')
           setSettings({ ...DEFAULT_SETTINGS, ...(row.settings as Partial<OverlaySettings>) })
           setKeepMedia(row.keepMedia)
           setVideoName(row.videoName ?? '')
@@ -329,17 +568,17 @@ export function Creation() {
               setMidiName('')
             }
           }
-          if (row.video) {
-            videoBlobRef.current = row.video
-            setVideoSize(row.video.size)
-            videoUrlRef.current = URL.createObjectURL(row.video)
+          if (video) {
+            videoBlobRef.current = video
+            setVideoSize(video.size)
+            videoUrlRef.current = URL.createObjectURL(video)
             setVideoUrl(videoUrlRef.current)
             setShowUploads(false)
           }
-          if (row.audio) {
-            audioBlobRef.current = row.audio
-            setAudioSize(row.audio.size)
-            audioUrlRef.current = URL.createObjectURL(row.audio)
+          if (audio) {
+            audioBlobRef.current = audio
+            setAudioSize(audio.size)
+            audioUrlRef.current = URL.createObjectURL(audio)
             setAudioUrl(audioUrlRef.current)
           }
         }
@@ -377,8 +616,6 @@ export function Creation() {
             audioName: audioName || undefined,
             midiName: midiName || undefined,
             midiFile: midiBufferRef.current ?? undefined,
-            video: keepMedia ? (videoBlobRef.current ?? undefined) : undefined,
-            audio: keepMedia ? (audioBlobRef.current ?? undefined) : undefined,
             keepMedia,
             track: track ?? undefined,
             settings,
@@ -387,15 +624,56 @@ export function Creation() {
           })
         } catch (e) {
           console.error('Failed to save creation project', e)
-          setKeepMedia(false)
-          setError(
-            'Could not store the media in the browser (likely too large). Settings are still saved — re-pick the files after a reload.'
-          )
         }
       })()
     }, 700)
     return () => clearTimeout(handle)
   }, [loaded, settings, keepMedia, videoName, audioName, midiName, track])
+
+  /* ---- keep video & audio: written only when a file changes or the box is ticked ---- */
+  useEffect(() => {
+    if (!loaded) return
+    void (async () => {
+      try {
+        if (!keepMedia) {
+          await db.creationMedia.bulkDelete(['video', 'audio'])
+          storedMediaRef.current = { video: null, audio: null }
+          setMediaStatus('idle')
+          return
+        }
+
+        const wanted = { video: videoBlobRef.current, audio: audioBlobRef.current }
+        const stale = (['video', 'audio'] as const).filter((id) => wanted[id] !== storedMediaRef.current[id])
+        if (stale.length === 0) return
+
+        const bytes = stale.reduce((sum, id) => sum + (wanted[id]?.size ?? 0), 0)
+        const estimate = await navigator.storage?.estimate?.()
+        if (estimate?.quota != null && estimate.usage != null && estimate.quota - estimate.usage < bytes) {
+          throw new Error(
+            `the browser only has ${formatSize(estimate.quota - estimate.usage)} free for this site, and these files need ${formatSize(bytes)}`
+          )
+        }
+        // ask the browser not to clear this storage when the disk gets tight
+        await navigator.storage?.persist?.()
+
+        setMediaStatus('saving')
+        for (const id of stale) {
+          const blob = wanted[id]
+          if (blob) await db.creationMedia.put({ id, blob })
+          else await db.creationMedia.delete(id)
+          storedMediaRef.current[id] = blob
+        }
+        setMediaStatus('saved')
+      } catch (e) {
+        console.error('Failed to store creation media', e)
+        setKeepMedia(false)
+        setMediaStatus('idle')
+        setError(
+          `Could not keep the video & audio in this browser${e instanceof Error && e.message ? ` — ${e.message}` : ''}. Settings are still saved; re-pick the files after a reload.`
+        )
+      }
+    })()
+  }, [loaded, keepMedia, videoUrl, audioUrl])
 
   /* ---- file handlers ---- */
   const handleVideo = (file: File) => {
@@ -440,6 +718,9 @@ export function Creation() {
       setMidiName(file.name)
       setMidiSize(file.size)
       setError(null)
+
+      // re-picking the same file after a reload keeps the tuned key range and colors
+      if (file.name === midiName) return
 
       // fit the key range to the recording, snapped outward to octaves
       let low = 127
@@ -503,8 +784,8 @@ export function Creation() {
   }, [videoUrl, midiData])
 
   const frame = useMemo(
-    () => contentRect(stageSize.w, stageSize.h, videoDims.w, videoDims.h),
-    [stageSize, videoDims]
+    () => contentRect(stageSize.w, stageSize.h, videoDims.w, videoDims.h, settings.videoShift),
+    [stageSize, videoDims, settings.videoShift]
   )
 
   const spans = useMemo(
@@ -650,6 +931,175 @@ export function Creation() {
     setActiveCorner(0)
   }, [settings.useTrack, track, baseCorners, spans])
 
+  /* ---- export: replay the take once, recording the stage and the mix ---- */
+  const exportVideo = async () => {
+    const video = videoRef.current
+    const stage = stageRef.current
+    const overlay = stage?.querySelector('canvas')
+    if (!video || !stage || exportProgress !== null) return
+    setCalibrating(false)
+    setPlacing(null)
+
+    // the picture: the stage as you see it, at the overlay's full pixel size
+    const out = document.createElement('canvas')
+    const scale = Math.max(1, Math.min(2, (video.videoWidth || 1920) / Math.max(1, stageSize.w)))
+    out.width = Math.round((stageSize.w * scale) / 2) * 2
+    out.height = Math.round((stageSize.h * scale) / 2) * 2
+    const ctx = out.getContext('2d')
+    if (!ctx) return
+
+    // the sound: route both players through one graph (an element can only be routed once)
+    if (!audioGraphRef.current) {
+      const ac = new AudioContext()
+      const dest = ac.createMediaStreamDestination()
+      const videoGain = ac.createGain()
+      const audioGain = ac.createGain()
+      ac.createMediaElementSource(video).connect(videoGain)
+      if (audioRef.current) ac.createMediaElementSource(audioRef.current).connect(audioGain)
+      for (const g of [videoGain, audioGain]) {
+        g.connect(ac.destination)
+        g.connect(dest)
+      }
+      audioGraphRef.current = { ctx: ac, out: dest, videoGain, audioGain }
+    }
+    const graph = audioGraphRef.current
+    await graph.ctx.resume()
+    // volume lives on the gain nodes during export so it's applied exactly once
+    const audioEl = audioRef.current
+    graph.videoGain.gain.value = settings.videoVolume
+    graph.audioGain.gain.value = settings.audioVolume
+    video.volume = 1
+    if (audioEl) audioEl.volume = 1
+
+    const stream = out.captureStream(30)
+    for (const track of graph.out.stream.getAudioTracks()) stream.addTrack(track)
+    const mime =
+      ['video/mp4;codecs=avc1.640028,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm'].find(
+        (m) => MediaRecorder.isTypeSupported(m)
+      ) ?? ''
+    const recorder = new MediaRecorder(stream, { mimeType: mime || undefined, videoBitsPerSecond: 16_000_000 })
+    const chunks: Blob[] = []
+    recorder.ondataavailable = (e) => {
+      if (e.data.size) chunks.push(e.data)
+    }
+    const stopped = new Promise<void>((resolve) => (recorder.onstop = () => resolve()))
+
+    const restoreRate = video.playbackRate
+    video.playbackRate = 1
+    video.pause()
+    video.currentTime = 0
+    await new Promise((r) => video.addEventListener('seeked', r, { once: true }))
+
+    exportCancelRef.current = false
+    setExportProgress(0)
+    const draw = () => {
+      ctx.fillStyle = '#000'
+      ctx.fillRect(0, 0, out.width, out.height)
+      const f = contentRect(out.width, out.height, video.videoWidth, video.videoHeight, settings.videoShift)
+      ctx.save()
+      ctx.beginPath()
+      ctx.rect(f.x, f.y, f.w, f.h)
+      ctx.clip()
+      if (settings.dimVideo > 0) {
+        ctx.filter = `brightness(${1 - settings.dimVideo}) saturate(${1 - settings.dimVideo * 0.7})`
+      }
+      applyVideoTransform(ctx, f, settings)
+      ctx.drawImage(video, 0, 0, f.w, f.h)
+      ctx.restore()
+      if (overlay && !hideMidi) ctx.drawImage(overlay, 0, 0, out.width, out.height)
+    }
+
+    recorder.start(1000)
+    await video.play().catch(() => setError('Could not start playback for the export — click Export again.'))
+    await new Promise<void>((resolve) => {
+      const tick = () => {
+        draw()
+        setExportProgress(video.duration ? video.currentTime / video.duration : 0)
+        if (exportCancelRef.current || video.ended || video.paused) return resolve()
+        requestAnimationFrame(tick)
+      }
+      requestAnimationFrame(tick)
+    })
+    video.pause()
+    recorder.stop()
+    await stopped
+
+    graph.videoGain.gain.value = 1
+    graph.audioGain.gain.value = 1
+    video.volume = settings.videoVolume
+    if (audioEl) audioEl.volume = settings.audioVolume
+    video.playbackRate = restoreRate
+    setExportProgress(null)
+
+    if (exportCancelRef.current || chunks.length === 0) return
+    const blob = new Blob(chunks, { type: mime.split(';')[0] || 'video/webm' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${(videoName || 'fermata').replace(/\.[^.]+$/, '')}-overlay.${blob.type.includes('mp4') ? 'mp4' : 'webm'}`
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 10_000)
+  }
+
+  /* ---- click-to-place marked keys ---- */
+  const clampKey = (midi: number) => Math.max(settings.lowNote, Math.min(settings.highNote, midi))
+
+  const startPlacing = () => {
+    videoRef.current?.pause()
+    setPanelTab('keyboard')
+    set('calibrationMode', 'anchors')
+    set('showKeyGuide', true)
+    setCalibrating(true)
+    setActiveCorner(null)
+    setPlacing({ midi: clampKey(settings.anchors[0]?.midi ?? 48), step: 'back', pending: null, placed: [] })
+  }
+
+  const confirmPlacement = () => {
+    setPlacing((p) => {
+      if (!p?.pending) return p
+      const anchor: KeyAnchor = {
+        id: `a${Date.now().toString(36)}${p.placed.length}`,
+        midi: p.midi,
+        side: 'left',
+        depth: p.step === 'back' ? 'back' : isBlackKey(p.midi) ? 'blackFront' : 'front',
+        ...p.pending,
+      }
+      const placed = [...p.placed, anchor]
+      // after the front corner, suggest the same note an octave up
+      return p.step === 'back'
+        ? { ...p, step: 'front', pending: null, placed }
+        : { midi: clampKey(p.midi + 12), step: 'back', pending: null, placed }
+    })
+  }
+
+  const undoPlacement = () => {
+    setPlacing((p) => {
+      if (!p) return p
+      if (p.pending) return { ...p, pending: null }
+      const last = p.placed[p.placed.length - 1]
+      if (!last) return p
+      return { midi: last.midi, step: last.depth === 'back' ? 'back' : 'front', pending: null, placed: p.placed.slice(0, -1) }
+    })
+  }
+
+  const placingSolvable =
+    !!placing && placing.placed.length >= 4 && cornersFromAnchors(placing.placed, spans, settings.blackKeyDepth) !== null
+
+  const finishPlacing = () => {
+    if (!placing || !placingSolvable) return
+    // straight to the finished look: no handles, no drawn keys
+    setSettings((prev) => ({
+      ...prev,
+      calibrationMode: 'anchors',
+      anchors: placing.placed,
+      calibratedAt: stampFrame(),
+      showKeyGuide: false,
+    }))
+    setPlacing(null)
+    setCalibrating(false)
+    setActiveCorner(null)
+  }
+
   /* ---- keyboard motion tracking ---- */
   const startTracking = async () => {
     const video = videoRef.current
@@ -668,6 +1118,9 @@ export function Creation() {
         corners: baseCorners,
         startTime: from,
         planePoints,
+        flipX: settings.flipX,
+        flipY: settings.flipY,
+        rotate: settings.videoRotate,
         onProgress: (progress) => setTrackProgress(progress.fraction),
         signal,
       })
@@ -902,9 +1355,9 @@ export function Creation() {
       } else if (e.key === 'f') {
         toggleFullscreen()
       } else if (e.key === '[') {
-        setSettings((p) => ({ ...p, midiOffset: +(p.midiOffset - (e.shiftKey ? 0.005 : 0.05)).toFixed(3) }))
+        setSettings((p) => applySetting(p, 'midiOffset', +(p.midiOffset - (e.shiftKey ? 0.005 : 0.05)).toFixed(3)))
       } else if (e.key === ']') {
-        setSettings((p) => ({ ...p, midiOffset: +(p.midiOffset + (e.shiftKey ? 0.005 : 0.05)).toFixed(3) }))
+        setSettings((p) => applySetting(p, 'midiOffset', +(p.midiOffset + (e.shiftKey ? 0.005 : 0.05)).toFixed(3)))
       }
     }
     window.addEventListener('keydown', onKey)
@@ -923,7 +1376,15 @@ export function Creation() {
   ])
 
   /* ---- derived ---- */
-  const notes = useMemo(() => midiData?.notes ?? [], [midiData])
+  // a tempo-less file was read at 120 BPM; stretch it to the song's real tempo
+  const tempoScale = midiData && !midiData.hasTempo && settings.midiBpm > 0 ? 120 / settings.midiBpm : 1
+  const notes = useMemo(
+    () =>
+      tempoScale === 1
+        ? (midiData?.notes ?? [])
+        : (midiData?.notes ?? []).map((n) => ({ ...n, time: n.time * tempoScale, duration: n.duration * tempoScale })),
+    [midiData, tempoScale]
+  )
   const firstNoteTime = notes.length ? notes[0].time : 0
   const videoMissing = !!videoName && !videoUrl
   const audioMissing = !!audioName && !audioUrl
@@ -956,8 +1417,33 @@ export function Creation() {
     set('midiOffset', +(firstNoteTime - video.currentTime).toFixed(3))
   }
 
+  // sort a mixed drop: an AIFF carrying a MIDI chunk is the Apple Loop, other audio is the mix
+  const handleGarageBandFiles = async (files: File[]) => {
+    let midi: File | null = null
+    const audio: File[] = []
+    const skipped: string[] = []
+    for (const f of files) {
+      if (/\.(mid|midi)$/i.test(f.name)) midi = f
+      else if (/\.(aif|aiff|aifc)$/i.test(f.name) && (await extractMidiFromAppleLoop(f))) midi = f
+      else if (f.type.startsWith('audio/') || /\.(wav|mp3|m4a|aif|aiff|aifc|flac)$/i.test(f.name))
+        audio.push(f)
+      else skipped.push(f.name)
+    }
+
+    if (audio.length) handleAudio(audio[audio.length - 1])
+    if (midi) await handleMidi(midi)
+
+    const problems: string[] = []
+    if (skipped.length) problems.push(`Skipped ${skipped.join(', ')} — not an audio or MIDI file.`)
+    if (audio.length > 1 && !midi)
+      problems.push(
+        'None of those files has MIDI in it, so the last one was used as audio. Make the MIDI by dragging the green region into the loop browser.'
+      )
+    if (problems.length) setError(problems.join(' '))
+  }
+
   const uploads = (
-    <div className="grid gap-4 md:grid-cols-3">
+    <div className="grid gap-4 md:grid-cols-2">
       <FileSlot
         icon={<Film size={20} />}
         label="Video"
@@ -969,27 +1455,24 @@ export function Creation() {
         onFile={handleVideo}
         onClear={clearVideo}
       />
-      <FileSlot
-        icon={<Music4 size={20} />}
-        label="MIDI"
-        hint="A .mid file, or a GarageBand Apple Loop (.aif) — drives the roll"
-        accept=".mid,.midi,.aif,.aiff,.aifc,audio/midi"
-        fileName={midiName || undefined}
-        size={midiSize}
-        needsReattach={midiMissing}
-        onFile={(f) => void handleMidi(f)}
-        onClear={clearMidi}
-      />
-      <FileSlot
-        icon={<AudioLines size={20} />}
-        label="Audio"
-        hint="Your clean recording, played in place of camera audio"
-        accept="audio/*,.wav,.mp3,.m4a,.aiff,.flac"
-        fileName={audioName || undefined}
-        size={audioSize}
-        needsReattach={audioMissing}
-        onFile={handleAudio}
-        onClear={clearAudio}
+      <GarageBandSlot
+        rows={[
+          {
+            label: 'MIDI',
+            fileName: midiName || undefined,
+            size: midiSize,
+            needsReattach: midiMissing,
+            onClear: clearMidi,
+          },
+          {
+            label: 'Audio',
+            fileName: audioName || undefined,
+            size: audioSize,
+            needsReattach: audioMissing,
+            onClear: clearAudio,
+          },
+        ]}
+        onFiles={(files) => void handleGarageBandFiles(files)}
       />
     </div>
   )
@@ -1012,6 +1495,25 @@ export function Creation() {
               {showUploads ? 'Hide files' : 'Files'}
             </button>
           )}
+          {ready &&
+            (exportProgress === null ? (
+              <button
+                onClick={() => void exportVideo()}
+                className="px-3 py-2 rounded-lg text-sm bg-emerald-600 border border-emerald-500 text-white hover:bg-emerald-500 transition-colors flex items-center gap-2"
+                title="Plays the take once and downloads it with the notes and your audio baked in"
+              >
+                <Download size={15} />
+                Export
+              </button>
+            ) : (
+              <button
+                onClick={() => (exportCancelRef.current = true)}
+                className="px-3 py-2 rounded-lg text-sm bg-zinc-800 border border-zinc-700 text-zinc-200 hover:bg-zinc-700 flex items-center gap-2"
+                title="Stop exporting"
+              >
+                Exporting {Math.round(exportProgress * 100)}% — keep this tab visible · Cancel
+              </button>
+            ))}
           {ready && (
             <button
               onClick={() => setHideMidi((v) => !v)}
@@ -1086,8 +1588,12 @@ export function Creation() {
           />
           Keep video &amp; audio in this browser so the project reopens after a reload
           <span className="text-zinc-600">
-            ({formatSize(videoSize + audioSize)} — large videos may fail to store)
+            ({formatSize(videoSize + audioSize)})
           </span>
+          {keepMedia && mediaStatus === 'saving' && (
+            <span className="text-amber-400">saving — keep this tab open…</span>
+          )}
+          {keepMedia && mediaStatus === 'saved' && <span className="text-emerald-400">saved</span>}
         </label>
       )}
 
@@ -1106,6 +1612,19 @@ export function Creation() {
                 ref={videoRef}
                 src={videoUrl ?? undefined}
                 className="w-full h-full object-contain"
+                style={{
+                  filter:
+                    settings.dimVideo > 0 && !placing
+                      ? `brightness(${1 - settings.dimVideo}) saturate(${1 - settings.dimVideo * 0.7})`
+                      : undefined,
+                  transform: (() => {
+                    const k = videoCoverScale(settings.videoRotate, frame.w, frame.h)
+                    return (
+                      `translateY(${settings.videoShift * 100}%) rotate(${settings.videoRotate}deg) ` +
+                      `scale(${k * (settings.flipX ? -1 : 1)}, ${k * (settings.flipY ? -1 : 1)})`
+                    )
+                  })(),
+                }}
                 playsInline
                 muted={settings.useRecordedAudio && !!audioUrl}
                 onLoadedMetadata={(e) => {
@@ -1131,7 +1650,7 @@ export function Creation() {
                 onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
                 onClick={calibrating ? undefined : togglePlay}
               />
-              {(!hideMidi || calibrating) && (
+              {(!hideMidi || calibrating) && !placing && (
               <PianoRollOverlay
                 videoRef={videoRef}
                 notes={notes}
@@ -1141,11 +1660,178 @@ export function Creation() {
                 activeCorner={settings.calibrationMode === 'corners' ? activeCorner : null}
                 corners={baseCorners}
                 anchoredKeys={anchoredKeys}
+                art={art}
               />
+              )}
+
+              {/* straight reference lines for levelling the shot */}
+              {levelGrid && frame.w > 0 && (
+                <div
+                  className="absolute z-[5] pointer-events-none"
+                  style={{ left: frame.x, top: frame.y, width: frame.w, height: frame.h }}
+                >
+                  {Array.from({ length: 11 }, (_, i) => (i + 1) / 12).map((f) => (
+                    <div
+                      key={`h${f}`}
+                      className={`absolute left-0 right-0 h-px ${Math.abs(f - 0.5) < 1e-6 ? 'bg-amber-400/90' : 'bg-amber-300/45'}`}
+                      style={{ top: `${f * 100}%` }}
+                    />
+                  ))}
+                  {Array.from({ length: 15 }, (_, i) => (i + 1) / 16).map((f) => (
+                    <div
+                      key={`v${f}`}
+                      className={`absolute top-0 bottom-0 w-px ${Math.abs(f - 0.5) < 1e-6 ? 'bg-amber-400/90' : 'bg-amber-300/35'}`}
+                      style={{ left: `${f * 100}%` }}
+                    />
+                  ))}
+                </div>
+              )}
+
+              {/* click-to-place: catch clicks on the picture and walk through each key */}
+              {placing && frame.w > 0 && (
+                <>
+                  <div
+                    className="absolute inset-0 z-10 cursor-crosshair"
+                    onPointerMove={(e) => {
+                      const stage = stageRef.current
+                      const video = videoRef.current
+                      const loupe = loupeRef.current
+                      const point = pointerToPercent(e.clientX, e.clientY)
+                      if (!stage || !video || !loupe || !point || !video.videoWidth) return
+                      const rect = stage.getBoundingClientRect()
+                      setLoupeAt({ x: e.clientX - rect.left, y: e.clientY - rect.top })
+                      // zoom in on the spot exactly as the player shows it (flipped, levelled)
+                      const zoom = 4
+                      const size = loupe.width
+                      const ctx = loupe.getContext('2d')
+                      if (!ctx) return
+                      ctx.setTransform(1, 0, 0, 1, 0, 0)
+                      ctx.fillStyle = '#000'
+                      ctx.fillRect(0, 0, size, size)
+                      const px = (point.x / 100) * frame.w
+                      const py = (point.y / 100) * frame.h
+                      ctx.setTransform(zoom, 0, 0, zoom, size / 2 - zoom * px, size / 2 - zoom * py)
+                      applyVideoTransform(ctx, { x: 0, y: 0, w: frame.w, h: frame.h }, settings)
+                      ctx.drawImage(video, 0, 0, frame.w, frame.h)
+                      ctx.setTransform(1, 0, 0, 1, 0, 0)
+                      ctx.strokeStyle = 'rgba(251, 191, 36, 0.95)'
+                      ctx.lineWidth = 1
+                      ctx.beginPath()
+                      ctx.moveTo(size / 2, 0)
+                      ctx.lineTo(size / 2, size)
+                      ctx.moveTo(0, size / 2)
+                      ctx.lineTo(size, size / 2)
+                      ctx.stroke()
+                    }}
+                    onPointerLeave={() => setLoupeAt(null)}
+                    onClick={(e) => {
+                      const point = pointerToPercent(e.clientX, e.clientY)
+                      if (point) setPlacing((p) => (p ? { ...p, pending: point } : p))
+                    }}
+                  />
+                  <canvas
+                    ref={loupeRef}
+                    width={160}
+                    height={160}
+                    style={{
+                      // keep the loupe inside the stage: hop to the other side near an edge
+                      left: (loupeAt?.x ?? 0) + ((loupeAt?.x ?? 0) > stageSize.w - 200 ? -184 : 24),
+                      top: (loupeAt?.y ?? 0) + ((loupeAt?.y ?? 0) > stageSize.h - 200 ? -184 : 24),
+                      visibility: loupeAt ? 'visible' : 'hidden',
+                    }}
+                    className="absolute z-30 pointer-events-none w-40 h-40 rounded-full border-2 border-amber-400 shadow-xl"
+                  />
+                  {[...placing.placed, ...(placing.pending ? [{ id: 'pending', ...placing.pending }] : [])].map(
+                    (pt) => (
+                      <div
+                        key={pt.id}
+                        style={{ left: frame.x + (frame.w * pt.x) / 100, top: frame.y + (frame.h * pt.y) / 100 }}
+                        className={`absolute z-10 pointer-events-none -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white ${
+                          pt.id === 'pending' ? 'w-4 h-4 bg-amber-400 animate-pulse' : 'w-3 h-3 bg-lime-400'
+                        }`}
+                      />
+                    )
+                  )}
+                  <div className="absolute z-20 top-3 left-1/2 -translate-x-1/2 w-[min(32rem,calc(100%-1.5rem))] rounded-lg bg-zinc-950/90 border border-zinc-700 p-3 space-y-2 text-sm">
+                    <div className="flex items-center gap-2">
+                      <span className="text-zinc-400">Key {Math.floor(placing.placed.length / 2) + 1}:</span>
+                      {placing.step === 'back' && !placing.pending ? (
+                        <>
+                          <button
+                            onClick={() => setPlacing((p) => (p ? { ...p, midi: clampKey(p.midi - 1) } : p))}
+                            className="px-2 rounded bg-zinc-800 hover:bg-zinc-700"
+                          >
+                            ◀
+                          </button>
+                          <span className="font-semibold text-white w-10 text-center">{midiToName(placing.midi)}</span>
+                          <button
+                            onClick={() => setPlacing((p) => (p ? { ...p, midi: clampKey(p.midi + 1) } : p))}
+                            className="px-2 rounded bg-zinc-800 hover:bg-zinc-700"
+                          >
+                            ▶
+                          </button>
+                        </>
+                      ) : (
+                        <span className="font-semibold text-white">{midiToName(placing.midi)}</span>
+                      )}
+                    </div>
+                    <p className="text-zinc-300">
+                      {placing.pending
+                        ? 'Is that spot right?'
+                        : placing.step === 'back'
+                          ? `Click the top-left corner of ${midiToName(placing.midi)}, where it meets the back of the keys.`
+                          : `Now click the bottom-left corner of ${midiToName(placing.midi)}, at its front edge.`}
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {placing.pending && (
+                        <button
+                          onClick={confirmPlacement}
+                          className="px-3 py-1.5 rounded-md bg-sky-600 text-white hover:bg-sky-500"
+                        >
+                          Confirm
+                        </button>
+                      )}
+                      {(placing.pending || placing.placed.length > 0) && (
+                        <button
+                          onClick={undoPlacement}
+                          className="px-3 py-1.5 rounded-md bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
+                        >
+                          {placing.pending ? 'Redo' : 'Undo'}
+                        </button>
+                      )}
+                      <div className="flex-1" />
+                      <button
+                        onClick={finishPlacing}
+                        disabled={!placingSolvable || !!placing.pending || placing.step === 'front'}
+                        className="px-3 py-1.5 rounded-md bg-emerald-600 text-white hover:bg-emerald-500 disabled:opacity-40"
+                        title="Needs at least two keys, ideally an octave or more apart"
+                      >
+                        Done
+                      </button>
+                      <button
+                        onClick={() => setPlacing(null)}
+                        className="px-3 py-1.5 rounded-md bg-zinc-800 text-zinc-400 hover:bg-zinc-700"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                    {!placingSolvable && placing.placed.length < 4 && (
+                      <p className="text-xs text-zinc-500">
+                        Do at least 2 keys, an octave or more apart. Add more for a tighter fit.
+                      </p>
+                    )}
+                    {placingSolvable && placing.step === 'back' && !placing.pending && (
+                      <p className="text-xs text-zinc-500">
+                        {midiToName(placing.midi)} not in the shot? Click Done — or pick another key with ◀ ▶.
+                      </p>
+                    )}
+                  </div>
+                </>
               )}
 
               {/* keyboard corner handles — drag these onto the real keys */}
               {calibrating &&
+                !placing &&
                 frame.w > 0 &&
                 settings.calibrationMode === 'anchors' &&
                 settings.anchors.map((anchor, index) => (
@@ -1392,14 +2078,11 @@ export function Creation() {
                 {recordedWave?.onset != null && notes.length > 0 && (
                   <button
                     onClick={() =>
-                      set(
-                        'audioOffset',
-                        +(
-                          (recordedWave.onset ?? 0) -
-                          firstNoteTime +
-                          settings.midiOffset
-                        ).toFixed(3)
-                      )
+                      // this is what lines the two up, so it moves the audio alone even when locked
+                      setSettings((p) => ({
+                        ...p,
+                        audioOffset: +((recordedWave.onset ?? 0) - firstNoteTime + p.midiOffset).toFixed(3),
+                      }))
                     }
                     className="px-2 py-1 rounded-md bg-sky-600 text-xs text-white hover:bg-sky-500"
                     title="Line the recording's first sound up with the first MIDI note"
@@ -1428,7 +2111,35 @@ export function Creation() {
           {/* ---------------- tweak panel ---------------- */}
           {showPanel && (
             <div className="xl:sticky xl:top-20 xl:self-start bg-zinc-900 border border-zinc-800 rounded-xl p-4 max-h-[80vh] overflow-y-auto">
-              <Section title="Sync">
+              <div className="sticky -top-4 -mx-4 -mt-4 mb-4 px-4 pt-4 pb-3 bg-zinc-900 border-b border-zinc-800 z-10">
+                <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-zinc-950">
+                  {(
+                    [
+                      { id: 'sync', label: '1 · Timing' },
+                      { id: 'keyboard', label: '2 · Keyboard' },
+                      { id: 'style', label: '3 · Style' },
+                    ] as const
+                  ).map((t) => (
+                    <button
+                      key={t.id}
+                      onClick={() => setPanelTab(t.id)}
+                      className={`py-1.5 rounded-md text-xs font-medium transition-colors ${
+                        panelTab === t.id ? 'bg-zinc-700 text-white' : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-xs text-zinc-500 mt-2">
+                  {panelTab === 'sync'
+                    ? 'Line the notes and your audio up with the video.'
+                    : panelTab === 'keyboard'
+                      ? 'Tell the app where your real keys are, so notes land on them.'
+                      : 'How the notes and the scene look.'}
+                </p>
+              </div>
+              <Section title="Sync" show={panelTab === 'sync'}>
                 <SliderRow
                   label="MIDI offset"
                   value={settings.midiOffset}
@@ -1457,18 +2168,40 @@ export function Creation() {
                 >
                   First note lands here
                 </button>
+                {midiData && !midiData.hasTempo && (
+                  <div className="rounded-md border border-amber-500/40 bg-amber-500/10 p-2 space-y-1.5">
+                    <p className="text-xs text-amber-200">
+                      This MIDI file has no tempo in it (Ableton clip exports leave it out), so it's
+                      read at 120 BPM. Enter your song's tempo:
+                    </p>
+                    <label className="flex items-center gap-2 text-sm text-zinc-200">
+                      <BpmInput value={settings.midiBpm || 120} onCommit={(bpm) => set('midiBpm', bpm)} />
+                      BPM
+                    </label>
+                  </div>
+                )}
                 <p className="text-xs text-zinc-600">
                   Pause on the frame where your first note sounds, then press the button.
                 </p>
               </Section>
 
               {audioUrl && (
-                <Section title="Recorded audio">
+                <Section title="Recorded audio" show={panelTab === 'sync'}>
                   <Toggle
                     label="Use recorded audio"
                     checked={settings.useRecordedAudio}
                     onChange={(v) => set('useRecordedAudio', v)}
                   />
+                  <Toggle
+                    label="Lock audio to MIDI"
+                    checked={settings.linkOffsets}
+                    onChange={(v) => set('linkOffsets', v)}
+                  />
+                  <p className="text-xs text-zinc-600">
+                    {settings.linkOffsets
+                      ? 'Moving either offset moves both. Recording → MIDI still lines them up with each other.'
+                      : 'Each offset moves on its own.'}
+                  </p>
                   <SliderRow
                     label="Audio offset"
                     value={settings.audioOffset}
@@ -1511,7 +2244,7 @@ export function Creation() {
                 </Section>
               )}
 
-              <Section title="Look">
+              <Section title="Look" show={panelTab === 'keyboard'}>
                 <div className="flex gap-2">
                   {(
                     [
@@ -1551,7 +2284,7 @@ export function Creation() {
 
               {settings.mode === 'perspective' && (
                 <>
-                  <Section title="Calibration">
+                  <Section title="Calibration" show={panelTab === 'keyboard'}>
                     <div className="flex gap-2">
                       {(
                         [
@@ -1592,7 +2325,19 @@ export function Creation() {
                   </Section>
 
                   {settings.calibrationMode === 'anchors' && (
-                    <Section title="Marked keys">
+                    <Section title="Marked keys" show={panelTab === 'keyboard'}>
+                      <button
+                        onClick={startPlacing}
+                        disabled={!!placing}
+                        className="w-full flex items-center justify-center gap-2 py-2 rounded-lg bg-sky-600 text-sm text-white hover:bg-sky-500 disabled:opacity-50 transition-colors"
+                      >
+                        <Crosshair size={15} />
+                        {placing ? 'Placing keys — follow the prompts on the video' : 'Click to place keys'}
+                      </button>
+                      <p className="text-xs text-zinc-600">
+                        Pause on a clear frame, then click the top-left and bottom-left corner of each key
+                        you pick. The fine-tune list below still works afterwards.
+                      </p>
                       <div className="space-y-2">
                         {settings.anchors.map((anchor, index) => (
                           <div
@@ -1703,7 +2448,10 @@ export function Creation() {
                     </Section>
                   )}
 
-                  <Section title={settings.calibrationMode === 'anchors' ? 'Positioning' : 'Keyboard corners'}>
+                  <Section
+                    title={settings.calibrationMode === 'anchors' ? 'Positioning' : 'Keyboard corners'}
+                    show={panelTab === 'keyboard'}
+                  >
                     <div className="flex gap-2">
                       <button
                         onClick={() => {
@@ -1825,7 +2573,7 @@ export function Creation() {
                     </button>
                   </Section>
 
-                  <Section title="Motion tracking">
+                  <Section title="Motion tracking" show={panelTab === 'keyboard'}>
                     {tracking ? (
                       <>
                         <div className="h-1.5 rounded-full bg-zinc-800 overflow-hidden">
@@ -1944,7 +2692,7 @@ export function Creation() {
                     )}
                   </Section>
 
-                  <Section title="Your piano">
+                  <Section title="Your piano" show={panelTab === 'keyboard'}>
                     <p className="text-xs text-zinc-600">
                       Must match the real instrument, or the keys won&apos;t line up.
                     </p>
@@ -1967,7 +2715,7 @@ export function Creation() {
                     </div>
                   </Section>
 
-                  <Section title="Note highway">
+                  <Section title="Note highway" show={panelTab === 'style'}>
                     <SliderRow
                       label="Angle"
                       value={settings.highwayTilt}
@@ -2023,7 +2771,7 @@ export function Creation() {
                     />
                   </Section>
 
-                  <Section title="Real keys">
+                  <Section title="Real keys" show={panelTab === 'style'}>
                     <Toggle
                       label="Light up keys"
                       checked={settings.keyHighlight}
@@ -2045,6 +2793,22 @@ export function Creation() {
                       checked={settings.hitFlash}
                       onChange={(v) => set('hitFlash', v)}
                     />
+                    <Toggle
+                      label="Strike flare"
+                      checked={settings.strikeFlare}
+                      onChange={(v) => set('strikeFlare', v)}
+                    />
+                    {settings.strikeFlare && (
+                      <SliderRow
+                        label="Flare size"
+                        value={settings.flareSize}
+                        min={0.3}
+                        max={2.5}
+                        step={0.05}
+                        onChange={(v) => set('flareSize', v)}
+                        format={(v) => `${Math.round(v * 100)}%`}
+                      />
+                    )}
                     <Toggle
                       label="Key outlines (guide)"
                       checked={settings.showKeyGuide}
@@ -2075,7 +2839,7 @@ export function Creation() {
               )}
 
               {settings.mode === 'flat' && (
-              <Section title="Placement">
+              <Section title="Placement" show={panelTab === 'keyboard'}>
                 <SliderRow
                   label="Left"
                   value={settings.x}
@@ -2139,7 +2903,7 @@ export function Creation() {
               </Section>
               )}
 
-              <Section title="Roll">
+              <Section title="Falling notes" show={panelTab === 'style'}>
                 {settings.mode === 'flat' && (
                 <div className="flex gap-2">
                   {(['down', 'up'] as const).map((d) => (
@@ -2175,15 +2939,249 @@ export function Creation() {
                   onChange={(v) => set('opacity', v)}
                   format={(v) => `${Math.round(v * 100)}%`}
                 />
+              </Section>
+
+              <Section title="Scene" show={panelTab === 'style'}>
                 <SliderRow
                   label="Backdrop"
                   value={settings.bgOpacity}
                   min={0}
-                  max={1}
+                  max={2}
                   step={0.05}
                   onChange={(v) => set('bgOpacity', v)}
                   format={(v) => `${Math.round(v * 100)}%`}
                 />
+                <SliderRow
+                  label="Move video down"
+                  value={settings.videoShift}
+                  min={0}
+                  max={0.6}
+                  step={0.01}
+                  onChange={(v) => set('videoShift', v)}
+                  format={(v) => `${Math.round(v * 100)}%`}
+                />
+                <div className="flex gap-2">
+                  {(['x', 'y'] as const).map((axis) => {
+                    const on = axis === 'x' ? settings.flipX : settings.flipY
+                    return (
+                      <button
+                        key={axis}
+                        onClick={() => flipVideo(axis)}
+                        className={`flex-1 py-1.5 rounded-md text-xs transition-colors ${
+                          on ? 'bg-sky-600 text-white hover:bg-sky-500' : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
+                        }`}
+                      >
+                        {axis === 'x' ? 'Flip left ↔ right' : 'Flip upside down'}
+                      </button>
+                    )
+                  })}
+                </div>
+                <SliderRow
+                  label="Level (tilt)"
+                  value={settings.videoRotate}
+                  min={-8}
+                  max={8}
+                  step={0.1}
+                  onChange={(v) => rotateVideo(+v.toFixed(1))}
+                  format={(v) => `${v > 0 ? '+' : ''}${v.toFixed(1)}°`}
+                />
+                <Toggle label="Show level grid" checked={levelGrid} onChange={setLevelGrid} />
+                {settings.mode === 'perspective' && (
+                  <SliderRow
+                    label="Dim above keys"
+                    value={settings.blackoutAbove}
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    onChange={(v) => set('blackoutAbove', v)}
+                    format={(v) => `${Math.round(v * 100)}%`}
+                  />
+                )}
+                <SliderRow
+                  label="Dim whole video"
+                  value={settings.dimVideo}
+                  min={0}
+                  max={0.95}
+                  step={0.05}
+                  onChange={(v) => set('dimVideo', v)}
+                  format={(v) => `${Math.round(v * 100)}%`}
+                />
+              </Section>
+
+              {settings.mode === 'perspective' && (
+                <Section title="Reflection & cutoff" show={panelTab === 'style'}>
+                  <SliderRow
+                    label="Gap behind keys"
+                    value={settings.keysGap}
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    onChange={(v) => set('keysGap', v)}
+                    format={(v) => `${Math.round(v * 100)}% of a key`}
+                  />
+                  <p className="text-xs text-zinc-600">
+                    Moves the backdrop, dimming and reflection back from the keys, so fingertips
+                    reaching past them stay in view.
+                  </p>
+                  {settings.keysGap > 0 && (
+                    <SliderRow
+                      label="Dim the gap"
+                      value={settings.gapDim}
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      onChange={(v) => set('gapDim', v)}
+                      format={(v) => `${Math.round(v * 100)}%`}
+                    />
+                  )}
+                  <SliderRow
+                    label="Reflection"
+                    value={settings.reflection}
+                    min={0}
+                    max={0.6}
+                    step={0.01}
+                    onChange={(v) => set('reflection', v)}
+                    format={(v) => (v === 0 ? 'off' : `${Math.round(v * 100)}%`)}
+                  />
+                  {settings.reflection > 0 && (
+                    <SliderRow
+                      label="Reflection reach"
+                      value={settings.reflectionLength}
+                      min={0.2}
+                      max={3}
+                      step={0.05}
+                      onChange={(v) => set('reflectionLength', v)}
+                      format={(v) => `${v.toFixed(1)} keys`}
+                    />
+                  )}
+                  {settings.reflection > 0 && settings.keysGap > 0 && (
+                    <Toggle
+                      label="Reflect the gap too"
+                      checked={settings.reflectGap}
+                      onChange={(v) => set('reflectGap', v)}
+                    />
+                  )}
+                  <p className="text-xs text-zinc-600">
+                    A faint mirror of your hands and keys, like a glossy piano. Looks best with Dim
+                    above keys near 100%.
+                  </p>
+                </Section>
+              )}
+
+              <Section title="Art" show={panelTab === 'style'}>
+                <input
+                  ref={artInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0]
+                    if (f) pickArt(f)
+                    e.target.value = ''
+                  }}
+                />
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => artInputRef.current?.click()}
+                    className="flex-1 flex items-center justify-center gap-2 py-2 rounded-lg bg-zinc-800 text-sm text-zinc-200 hover:bg-zinc-700"
+                  >
+                    <Upload size={15} />
+                    {art ? 'Replace image' : 'Add an image'}
+                  </button>
+                  {art && (
+                    <button
+                      onClick={removeArt}
+                      className="px-3 rounded-lg bg-zinc-800 text-zinc-400 hover:text-white hover:bg-zinc-700"
+                      title="Remove the image"
+                    >
+                      <X size={15} />
+                    </button>
+                  )}
+                </div>
+                {art ? (
+                  <>
+                    <SliderRow
+                      label="Size"
+                      value={settings.artSize}
+                      min={0.05}
+                      max={0.6}
+                      step={0.01}
+                      onChange={(v) => set('artSize', v)}
+                      format={(v) => `${Math.round(v * 100)}% wide`}
+                    />
+                    <SliderRow
+                      label="Left ↔ right"
+                      value={settings.artX}
+                      min={0}
+                      max={100}
+                      step={0.5}
+                      onChange={(v) => set('artX', v)}
+                      format={(v) => `${v.toFixed(0)}%`}
+                    />
+                    <SliderRow
+                      label="Up ↕ down"
+                      value={settings.artY}
+                      min={-40}
+                      max={100}
+                      step={0.5}
+                      onChange={(v) => set('artY', v)}
+                      format={(v) => `${v.toFixed(0)}%`}
+                    />
+                    <SliderRow
+                      label="Opacity"
+                      value={settings.artOpacity}
+                      min={0.1}
+                      max={1}
+                      step={0.05}
+                      onChange={(v) => set('artOpacity', v)}
+                      format={(v) => `${Math.round(v * 100)}%`}
+                    />
+                    <SliderRow
+                      label="Fade the bottom"
+                      value={settings.artFade}
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      onChange={(v) => set('artFade', v)}
+                      format={(v) => (v === 0 ? 'off' : `${Math.round(v * 100)}% of it`)}
+                    />
+                    <Toggle
+                      label="Pulse when notes land"
+                      checked={settings.artPulse}
+                      onChange={(v) => set('artPulse', v)}
+                    />
+                    {settings.artPulse && (
+                      <SliderRow
+                        label="Pulse strength"
+                        value={settings.artPulseAmount}
+                        min={0.005}
+                        max={0.08}
+                        step={0.005}
+                        onChange={(v) => set('artPulseAmount', v)}
+                        format={(v) => `${(v * 100).toFixed(1)}%`}
+                      />
+                    )}
+                    {settings.artPulse && (
+                      <SliderRow
+                        label="Only on hits louder than"
+                        value={settings.artPulseThreshold}
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        onChange={(v) => set('artPulseThreshold', v)}
+                        format={(v) => `${Math.round(v * 100)}%`}
+                      />
+                    )}
+                  </>
+                ) : (
+                  <p className="text-xs text-zinc-600">
+                    A PNG with a see-through background looks best. It sits behind the falling notes
+                    and is kept with the project.
+                  </p>
+                )}
+              </Section>
+
+              <Section title="Note shape" show={panelTab === 'style'}>
                 {settings.mode === 'flat' && (
                   <>
                     <Toggle
@@ -2215,17 +3213,26 @@ export function Creation() {
                   onChange={(v) => set('showOctaveLines', v)}
                 />
                 <Toggle label="Glow" checked={settings.glow} onChange={(v) => set('glow', v)} />
+                <SliderRow
+                  label="Note width"
+                  value={settings.noteWidth}
+                  min={0.2}
+                  max={1}
+                  step={0.05}
+                  onChange={(v) => set('noteWidth', v)}
+                  format={(v) => `${Math.round(v * 100)}%`}
+                />
+                <SliderRow
+                  label="Corner radius"
+                  value={settings.noteRadius}
+                  min={0}
+                  max={20}
+                  step={1}
+                  onChange={(v) => set('noteRadius', v)}
+                  format={(v) => `${v}px`}
+                />
                 {settings.mode === 'flat' && (
                   <>
-                    <SliderRow
-                      label="Corner radius"
-                      value={settings.noteRadius}
-                      min={0}
-                      max={12}
-                      step={1}
-                      onChange={(v) => set('noteRadius', v)}
-                      format={(v) => `${v}px`}
-                    />
                     <SliderRow
                       label="Note gap"
                       value={settings.noteGap}
@@ -2239,7 +3246,7 @@ export function Creation() {
                 )}
               </Section>
 
-              <Section title="Key range">
+              <Section title="Key range" show={panelTab === 'keyboard'}>
                 <SliderRow
                   label="Lowest key"
                   value={settings.lowNote}
@@ -2266,7 +3273,7 @@ export function Creation() {
                 </button>
               </Section>
 
-              <Section title="Colors">
+              <Section title="Colors" show={panelTab === 'style'}>
                 <div className="flex gap-2">
                   {(['pitch', 'track'] as const).map((m) => (
                     <button
@@ -2318,7 +3325,7 @@ export function Creation() {
               </Section>
 
               {midiData && midiData.tracks.length > 1 && (
-                <Section title="Tracks">
+                <Section title="Tracks" show={panelTab === 'style'}>
                   {midiData.tracks.map((t) => {
                     const hidden = settings.hiddenTracks.includes(t.index)
                     return (
@@ -2351,7 +3358,7 @@ export function Creation() {
                 </Section>
               )}
 
-              <Section title="MIDI">
+              <Section title="MIDI" show={panelTab === 'sync'}>
                 <div className="text-xs text-zinc-500 space-y-1">
                   <p>{notes.length} notes</p>
                   <p>Length {formatTime(midiData?.duration ?? 0)}</p>
@@ -2382,6 +3389,7 @@ export function Creation() {
                     setSettings(DEFAULT_SETTINGS)
                     setKeepMedia(false)
                     void db.creations.delete(PROJECT_ID)
+                    void db.creationMedia.clear()
                   }}
                   className="flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-zinc-800 text-xs text-red-400 hover:bg-red-500/15"
                 >
